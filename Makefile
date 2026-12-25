@@ -26,11 +26,8 @@ pgbouncer_SOURCES = \
 	src/system.c \
 	src/util.c \
 	src/varcache.c \
-	src/common/sha2.c \
 	src/common/base64.c \
 	src/common/bool.c \
-	src/common/cryptohash.c \
-	src/common/hmac.c \
 	src/common/pgstrcasecmp.c \
 	src/common/saslprep.c \
 	src/common/scram-common.c \
@@ -81,6 +78,25 @@ pgbouncer_SOURCES = \
 	include/common/uthash.h \
 	include/common/uthash_lowercase.h
 
+# Like PostgreSQL, prefer the OpenSSL implementations of the cryptographic
+# hash and HMAC functions when building with OpenSSL, and fall back to the
+# built-in implementations otherwise.
+CRYPTO_OPENSSL_SOURCES = \
+	src/common/cryptohash_openssl.c \
+	src/common/hmac_openssl.c
+CRYPTO_BUILTIN_SOURCES = \
+	src/common/cryptohash.c \
+	src/common/hmac.c \
+	src/common/sha2.c
+
+ifeq ($(tls_support),yes)
+pgbouncer_SOURCES += $(CRYPTO_OPENSSL_SOURCES)
+CRYPTO_UNUSED_SOURCES = $(CRYPTO_BUILTIN_SOURCES)
+else
+pgbouncer_SOURCES += $(CRYPTO_BUILTIN_SOURCES)
+CRYPTO_UNUSED_SOURCES = $(CRYPTO_OPENSSL_SOURCES)
+endif
+
 pgbouncer_CPPFLAGS = -Iinclude $(CARES_CFLAGS) $(LIBEVENT_CFLAGS) $(TLS_CPPFLAGS)
 
 # include libusual sources directly
@@ -108,11 +124,12 @@ LIBS :=
 # win32
 #
 
-EXTRA_pgbouncer_SOURCES = win32/win32support.c win32/win32support.h win32/win32ver.rc
+WIN32_pgbouncer_SOURCES = win32/win32support.c win32/win32support.h win32/win32ver.rc
+EXTRA_pgbouncer_SOURCES = $(WIN32_pgbouncer_SOURCES) $(CRYPTO_UNUSED_SOURCES)
 EXTRA_PROGRAMS = pgbevent
 ifeq ($(PORTNAME),win32)
 pgbouncer_CPPFLAGS += -Iwin32
-pgbouncer_SOURCES += $(EXTRA_pgbouncer_SOURCES)
+pgbouncer_SOURCES += $(WIN32_pgbouncer_SOURCES)
 bin_PROGRAMS += pgbevent
 endif
 

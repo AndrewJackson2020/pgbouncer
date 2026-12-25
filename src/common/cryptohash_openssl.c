@@ -15,37 +15,20 @@
  *-------------------------------------------------------------------------
  */
 
-#ifndef FRONTEND
-#include "postgres.h"
-#else
-#include "postgres_fe.h"
-#endif
+#include "common/postgres_compat.h"
 
 #include <openssl/err.h>
 #include <openssl/evp.h>
 
 #include "common/cryptohash.h"
-#include "common/md5.h"
-#include "common/sha1.h"
 #include "common/sha2.h"
-#ifndef FRONTEND
-#include "utils/memutils.h"
-#include "utils/resowner.h"
-#include "utils/resowner_private.h"
-#endif
 
 /*
- * In the backend, use an allocation in TopMemoryContext to count for
- * resowner cleanup handling.  In the frontend, use malloc to be able
- * to return a failure status back to the caller.
+ * pgbouncer is always FRONTEND: use malloc to be able to return a failure
+ * status back to the caller.
  */
-#ifndef FRONTEND
-#define ALLOC(size) MemoryContextAlloc(TopMemoryContext, size)
-#define FREE(ptr) pfree(ptr)
-#else
 #define ALLOC(size) malloc(size)
 #define FREE(ptr) free(ptr)
-#endif
 
 /* Set of error states */
 typedef enum pg_cryptohash_errno
@@ -55,12 +38,7 @@ typedef enum pg_cryptohash_errno
 	PG_CRYPTOHASH_ERROR_OPENSSL
 } pg_cryptohash_errno;
 
-/*
- * Internal pg_cryptohash_ctx structure.
- *
- * This tracks the resource owner associated to each EVP context data
- * for the backend.
- */
+/* Internal pg_cryptohash_ctx structure */
 struct pg_cryptohash_ctx
 {
 	pg_cryptohash_type type;
@@ -68,10 +46,6 @@ struct pg_cryptohash_ctx
 	const char *errreason;
 
 	EVP_MD_CTX *evpctx;
-
-#ifndef FRONTEND
-	ResourceOwner resowner;
-#endif
 };
 
 static const char *
@@ -90,22 +64,12 @@ SSLerrmessage(unsigned long ecode)
 /*
  * pg_cryptohash_create
  *
- * Allocate a hash context.  Returns NULL on failure for an OOM.  The
- * backend issues an error, without returning.
+ * Allocate a hash context.  Returns NULL on failure for an OOM.
  */
 pg_cryptohash_ctx *
 pg_cryptohash_create(pg_cryptohash_type type)
 {
 	pg_cryptohash_ctx *ctx;
-
-	/*
-	 * Make sure that the resource owner has space to remember this reference.
-	 * This can error out with "out of memory", so do this before any other
-	 * allocation to avoid leaking.
-	 */
-#ifndef FRONTEND
-	ResourceOwnerEnlargeCryptoHash(CurrentResourceOwner);
-#endif
 
 	ctx = ALLOC(sizeof(pg_cryptohash_ctx));
 	if (ctx == NULL)
@@ -127,20 +91,8 @@ pg_cryptohash_create(pg_cryptohash_type type)
 	{
 		explicit_bzero(ctx, sizeof(pg_cryptohash_ctx));
 		FREE(ctx);
-#ifndef FRONTEND
-		ereport(ERROR,
-				(errcode(ERRCODE_OUT_OF_MEMORY),
-				 errmsg("out of memory")));
-#else
 		return NULL;
-#endif
 	}
-
-#ifndef FRONTEND
-	ctx->resowner = CurrentResourceOwner;
-	ResourceOwnerRememberCryptoHash(CurrentResourceOwner,
-									PointerGetDatum(ctx));
-#endif
 
 	return ctx;
 }
@@ -160,12 +112,6 @@ pg_cryptohash_init(pg_cryptohash_ctx *ctx)
 
 	switch (ctx->type)
 	{
-		case PG_MD5:
-			status = EVP_DigestInit_ex(ctx->evpctx, EVP_md5(), NULL);
-			break;
-		case PG_SHA1:
-			status = EVP_DigestInit_ex(ctx->evpctx, EVP_sha1(), NULL);
-			break;
 		case PG_SHA224:
 			status = EVP_DigestInit_ex(ctx->evpctx, EVP_sha224(), NULL);
 			break;
@@ -237,20 +183,6 @@ pg_cryptohash_final(pg_cryptohash_ctx *ctx, uint8 *dest, size_t len)
 
 	switch (ctx->type)
 	{
-		case PG_MD5:
-			if (len < MD5_DIGEST_LENGTH)
-			{
-				ctx->error = PG_CRYPTOHASH_ERROR_DEST_LEN;
-				return -1;
-			}
-			break;
-		case PG_SHA1:
-			if (len < SHA1_DIGEST_LENGTH)
-			{
-				ctx->error = PG_CRYPTOHASH_ERROR_DEST_LEN;
-				return -1;
-			}
-			break;
 		case PG_SHA224:
 			if (len < PG_SHA224_DIGEST_LENGTH)
 			{
@@ -305,11 +237,6 @@ pg_cryptohash_free(pg_cryptohash_ctx *ctx)
 		return;
 
 	EVP_MD_CTX_destroy(ctx->evpctx);
-
-#ifndef FRONTEND
-	ResourceOwnerForgetCryptoHash(ctx->resowner,
-								  PointerGetDatum(ctx));
-#endif
 
 	explicit_bzero(ctx, sizeof(pg_cryptohash_ctx));
 	FREE(ctx);

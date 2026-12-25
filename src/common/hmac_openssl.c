@@ -14,43 +14,20 @@
  *-------------------------------------------------------------------------
  */
 
-#ifndef FRONTEND
-#include "postgres.h"
-#else
-#include "postgres_fe.h"
-#endif
-
+#include "common/postgres_compat.h"
 
 #include <openssl/err.h>
 #include <openssl/hmac.h>
 
 #include "common/hmac.h"
-#include "common/md5.h"
-#include "common/sha1.h"
 #include "common/sha2.h"
-#ifndef FRONTEND
-#include "utils/memutils.h"
-#include "utils/resowner.h"
-#include "utils/resowner_private.h"
-#endif
 
 /*
- * In backend, use an allocation in TopMemoryContext to count for resowner
- * cleanup handling if necessary.  For versions of OpenSSL where HMAC_CTX is
- * known, just use palloc().  In frontend, use malloc to be able to return
- * a failure status back to the caller.
+ * pgbouncer is always FRONTEND: use malloc to be able to return a failure
+ * status back to the caller.
  */
-#ifndef FRONTEND
-#ifdef HAVE_HMAC_CTX_NEW
-#define ALLOC(size) MemoryContextAlloc(TopMemoryContext, size)
-#else
-#define ALLOC(size) palloc(size)
-#endif
-#define FREE(ptr) pfree(ptr)
-#else							/* FRONTEND */
 #define ALLOC(size) malloc(size)
 #define FREE(ptr) free(ptr)
-#endif							/* FRONTEND */
 
 /* Set of error states */
 typedef enum pg_hmac_errno
@@ -67,10 +44,6 @@ struct pg_hmac_ctx
 	pg_cryptohash_type type;
 	pg_hmac_errno error;
 	const char *errreason;
-
-#ifndef FRONTEND
-	ResourceOwner resowner;
-#endif
 };
 
 static const char *
@@ -89,8 +62,7 @@ SSLerrmessage(unsigned long ecode)
 /*
  * pg_hmac_create
  *
- * Allocate a hash context.  Returns NULL on failure for an OOM.  The
- * backend issues an error, without returning.
+ * Allocate a hash context.  Returns NULL on failure for an OOM.
  */
 pg_hmac_ctx *
 pg_hmac_create(pg_cryptohash_type type)
@@ -106,7 +78,6 @@ pg_hmac_create(pg_cryptohash_type type)
 	ctx->error = PG_HMAC_ERROR_NONE;
 	ctx->errreason = NULL;
 
-
 	/*
 	 * Initialization takes care of assigning the correct type for OpenSSL.
 	 * Also ensure that there aren't any unconsumed errors in the queue from
@@ -114,9 +85,6 @@ pg_hmac_create(pg_cryptohash_type type)
 	 */
 	ERR_clear_error();
 #ifdef HAVE_HMAC_CTX_NEW
-#ifndef FRONTEND
-	ResourceOwnerEnlargeHMAC(CurrentResourceOwner);
-#endif
 	ctx->hmacctx = HMAC_CTX_new();
 #else
 	ctx->hmacctx = ALLOC(sizeof(HMAC_CTX));
@@ -126,22 +94,12 @@ pg_hmac_create(pg_cryptohash_type type)
 	{
 		explicit_bzero(ctx, sizeof(pg_hmac_ctx));
 		FREE(ctx);
-#ifndef FRONTEND
-		ereport(ERROR,
-				(errcode(ERRCODE_OUT_OF_MEMORY),
-				 errmsg("out of memory")));
-#endif
 		return NULL;
 	}
 
-#ifdef HAVE_HMAC_CTX_NEW
-#ifndef FRONTEND
-	ctx->resowner = CurrentResourceOwner;
-	ResourceOwnerRememberHMAC(CurrentResourceOwner, PointerGetDatum(ctx));
-#endif
-#else
+#ifndef HAVE_HMAC_CTX_NEW
 	memset(ctx->hmacctx, 0, sizeof(HMAC_CTX));
-#endif							/* HAVE_HMAC_CTX_NEW */
+#endif
 
 	return ctx;
 }
@@ -161,12 +119,6 @@ pg_hmac_init(pg_hmac_ctx *ctx, const uint8 *key, size_t len)
 
 	switch (ctx->type)
 	{
-		case PG_MD5:
-			status = HMAC_Init_ex(ctx->hmacctx, key, len, EVP_md5(), NULL);
-			break;
-		case PG_SHA1:
-			status = HMAC_Init_ex(ctx->hmacctx, key, len, EVP_sha1(), NULL);
-			break;
 		case PG_SHA224:
 			status = HMAC_Init_ex(ctx->hmacctx, key, len, EVP_sha224(), NULL);
 			break;
@@ -226,27 +178,13 @@ int
 pg_hmac_final(pg_hmac_ctx *ctx, uint8 *dest, size_t len)
 {
 	int			status = 0;
-	uint32		outlen;
+	unsigned int outlen;
 
 	if (ctx == NULL)
 		return -1;
 
 	switch (ctx->type)
 	{
-		case PG_MD5:
-			if (len < MD5_DIGEST_LENGTH)
-			{
-				ctx->error = PG_HMAC_ERROR_DEST_LEN;
-				return -1;
-			}
-			break;
-		case PG_SHA1:
-			if (len < SHA1_DIGEST_LENGTH)
-			{
-				ctx->error = PG_HMAC_ERROR_DEST_LEN;
-				return -1;
-			}
-			break;
 		case PG_SHA224:
 			if (len < PG_SHA224_DIGEST_LENGTH)
 			{
@@ -302,9 +240,6 @@ pg_hmac_free(pg_hmac_ctx *ctx)
 
 #ifdef HAVE_HMAC_CTX_FREE
 	HMAC_CTX_free(ctx->hmacctx);
-#ifndef FRONTEND
-	ResourceOwnerForgetHMAC(ctx->resowner, PointerGetDatum(ctx));
-#endif
 #else
 	explicit_bzero(ctx->hmacctx, sizeof(HMAC_CTX));
 	FREE(ctx->hmacctx);

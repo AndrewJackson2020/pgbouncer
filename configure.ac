@@ -183,6 +183,21 @@ fi # !cares
 
 AC_USUAL_TLS
 
+dnl With OpenSSL, src/common/{cryptohash,hmac}_openssl.c are used instead of
+dnl the built-in implementations.  Check for HMAC APIs added in OpenSSL 1.1.0.
+if test "$tls_support" = "yes"; then
+  tmp_LIBS="$LIBS"
+  tmp_LDFLAGS="$LDFLAGS"
+  tmp_CPPFLAGS="$CPPFLAGS"
+  CPPFLAGS="$TLS_CPPFLAGS $CPPFLAGS"
+  LDFLAGS="$TLS_LDFLAGS $LDFLAGS"
+  LIBS="$TLS_LIBS $LIBS"
+  AC_CHECK_FUNCS(HMAC_CTX_new HMAC_CTX_free)
+  CPPFLAGS="$tmp_CPPFLAGS"
+  LDFLAGS="$tmp_LDFLAGS"
+  LIBS="$tmp_LIBS"
+fi
+
 AC_USUAL_DEBUG
 AC_USUAL_CASSERT
 AC_USUAL_WERROR
